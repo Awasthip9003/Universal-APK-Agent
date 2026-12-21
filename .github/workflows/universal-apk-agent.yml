@@ -63,19 +63,16 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease
 
-      - name: ७. APK ला डिजिटल साईन (Sign) करणे
-        uses: r0adkll/sign-android-release@v1
-        id: sign_app
-        with:
-          releaseDirectory: android/app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.ALIAS }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD }}
+      - name: ७. अधिकृत Android apksigner ने APK साईन करणे
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | base64 -d > release.jks
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
+          $BUILD_TOOLS/zipalign -v -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk app-aligned.apk
+          $BUILD_TOOLS/apksigner sign --ks release.jks --ks-key-alias "${{ secrets.ALIAS }}" --ks-pass "pass:${{ secrets.KEY_STORE_PASSWORD }}" --key-pass "pass:${{ secrets.KEY_PASSWORD }}" --out app-release-signed.apk app-aligned.apk
 
       - name: ८. तयार Signed APK डाउनलोडसाठी उपलब्ध करणे
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "${{ github.event.inputs.package_id }}-v${{ github.event.inputs.version_code }}"
+          tag_name: "${{ github.event.inputs.package_id }}-v${{ github.event.inputs.version_code }}-${{ github.run_number }}"
           name: "${{ github.event.inputs.app_name }} (Signed APK v${{ github.event.inputs.version_code }})"
-          files: android/app/build/outputs/apk/release/*-signed.apk
+          files: app-release-signed.apk
