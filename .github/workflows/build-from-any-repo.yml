@@ -1,0 +1,97 @@
+name: Build Signed APK from Any Repo
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_repo:
+        description: 'ज्या रेपॉझिटरीचे APK हवे आहे तिचे नाव (उदा. Awasthip9003/Karbhari)'
+        required: true
+        default: 'Awasthip9003/Universal-APK-Agent'
+      app_name:
+        description: 'ॲपचे नाव (फक्त वेब प्रोजेक्टसाठी, Android साठी तसेच राहू द्या)'
+        required: true
+        default: 'कारभारी'
+      package_id:
+        description: 'Package ID (उदा. com.karbhari.app)'
+        required: true
+        default: 'com.karbhari.offlineapp'
+      version_code:
+        description: 'Version Code (नवीन ॲपसाठी 1, अपडेटसाठी 2, 3...)'
+        required: true
+        default: '1'
+
+jobs:
+  fetch-and-build-apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: १. निवडलेल्या रेपॉझिटरीचा कोड आणणे
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.inputs.target_repo }}
+
+      - name: २. Node.js आणि Java 21 सेट करणे
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: ३. प्रोजेक्ट प्रकार ओळखून APK बिल्ड करणे (Web किंवा Native Android)
+        run: |
+          if [ -f "gradlew" ]; then
+            echo "Native Android Project आढळला!"
+            chmod +x gradlew
+            ./gradlew assembleRelease
+          else
+            echo "Web / Google AI Studio Project आढळला!"
+            if [ -f "package.json" ]; then
+              npm install
+              npm run build
+              if [ -d "dist" ]; then WEB_DIR="dist"; else WEB_DIR="build"; fi
+            else
+              mkdir -p www
+              cp -r *.html *.css *.js assets images 2>/dev/null || true
+              cp *.html www/ 2>/dev/null || true
+              WEB_DIR="www"
+            fi
+
+            npm init -y 2>/dev/null || true
+            npm install @capacitor/core @capacitor/cli @capacitor/android
+            npx cap init "${{ github.event.inputs.app_name }}" "${{ github.event.inputs.package_id }}" --web-dir=$WEB_DIR
+            npx cap add android
+            npx cap sync android
+
+            MANIFEST="android/app/src/main/AndroidManifest.xml"
+            sed -i 's/<application/<uses-permission android:name="android.permission.CAMERA" \/>\n    <uses-permission android:name="android.permission.INTERNET" \/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" \/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" \/>\n    <application/' $MANIFEST
+
+            V_CODE=${{ github.event.inputs.version_code }}
+            sed -i "s/versionCode 1/versionCode $V_CODE/g" android/app/build.gradle
+            sed -i "s/versionName \"1.0\"/versionName \"1.$V_CODE\"/g" android/app/build.gradle
+
+            cd android
+            chmod +x gradlew
+            ./gradlew assembleRelease
+            cd ..
+          fi
+
+      - name: ४. अधिकृत Android apksigner ने APK साईन करणे
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | base64 -d > release.jks
+          RAW_APK=$(find . -path "*/build/outputs/apk/release/*.apk" | head -n 1)
+          echo "Found APK: $RAW_APK"
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
+          $BUILD_TOOLS/zipalign -v -p 4 "$RAW_APK" app-aligned.apk
+          $BUILD_TOOLS/apksigner sign --ks release.jks --ks-key-alias "${{ secrets.ALIAS }}" --ks-pass "pass:${{ secrets.KEY_STORE_PASSWORD }}" --key-pass "pass:${{ secrets.KEY_PASSWORD }}" --out app-release-signed.apk app-aligned.apk
+
+      - name: ५. तयार Signed APK डाउनलोडसाठी उपलब्ध करणे
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "${{ github.event.inputs.package_id }}-v${{ github.event.inputs.version_code }}-${{ github.run_number }}"
+          name: "${{ github.event.inputs.app_name }} (Signed APK v${{ github.event.inputs.version_code }})"
+          files: app-release-signed.apk
